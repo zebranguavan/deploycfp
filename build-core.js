@@ -116,14 +116,46 @@ try {
     const cspPath = path.join(__dirname, 'csp.json');
     if (fs.existsSync(cspPath)) {
         const cspObj = JSON.parse(fs.readFileSync(cspPath, 'utf8'));
-        let cspString = Object.entries(cspObj).map(([key, values]) => {
-            return `${key} ${values.join(' ')}`;
-        }).join('; ') + ';';
-        
+        // Cloudflare giới hạn mỗi dòng trong _headers tối đa 2000 ký tự.
+        // 1) Loại trùng lặp và các host đã được wildcard (https://*.example.com) bao phủ.
+        const dedupe = (values) => {
+            const uniq = [...new Set(values)];
+            const wildcards = uniq.filter(v => /^[a-z]+:\/\/\*\./.test(v));
+            return uniq.filter(v => {
+                if (wildcards.includes(v)) return true;
+                const m = v.match(/^([a-z]+:\/\/)([^*/][^/]*)$/);
+                if (!m) return true;
+                return !wildcards.some(w => {
+                    const wm = w.match(/^([a-z]+:\/\/)\*\.(.+)$/);
+                    return wm && wm[1] === m[1] && m[2].endsWith('.' + wm[2]);
+                });
+            });
+        };
+        const directives = Object.entries(cspObj).map(([key, values]) => [key, dedupe(values)]);
+        const toStr = (list) => list.map(([k, v]) => `${k} ${v.join(' ')}`).join('; ') + ';';
+        const LIMIT = 1900;
+
+        // 2) Nếu vẫn dài: tách thành nhiều header CSP (trình duyệt áp dụng giao của các policy).
+        //    connect-src (dài nhất) được tách riêng; policy chính dùng connect-src rộng để không chặn nhầm.
+        let cspLines;
+        const full = toStr(directives);
+        if (full.length <= LIMIT) {
+            cspLines = [`  Content-Security-Policy: ${full}`];
+        } else {
+            const connect = directives.find(([k]) => k === 'connect-src');
+            const rest = directives.filter(([k]) => k !== 'connect-src');
+            const main = toStr([...rest, ['connect-src', ['*', 'data:', 'blob:']]]);
+            cspLines = [`  Content-Security-Policy: ${main}`];
+            if (connect) cspLines.push(`  Content-Security-Policy: ${toStr([connect])}`);
+        }
+        cspLines.forEach(l => {
+            if (l.length > 2000) throw new Error('Dòng _headers vượt 2000 ký tự: ' + l.length);
+        });
+
         const noStore = 'no-store, no-cache, must-revalidate, max-age=0';
         const headersContent = [
             `/*`,
-            `  Content-Security-Policy: ${cspString}`,
+            ...cspLines,
             `  Referrer-Policy: strict-origin-when-cross-origin`,
             ``,
             `/index.html`,

@@ -116,46 +116,14 @@ try {
     const cspPath = path.join(__dirname, 'csp.json');
     if (fs.existsSync(cspPath)) {
         const cspObj = JSON.parse(fs.readFileSync(cspPath, 'utf8'));
-        // Cloudflare giới hạn mỗi dòng trong _headers tối đa 2000 ký tự.
-        // 1) Loại trùng lặp và các host đã được wildcard (https://*.example.com) bao phủ.
-        const dedupe = (values) => {
-            const uniq = [...new Set(values)];
-            const wildcards = uniq.filter(v => /^[a-z]+:\/\/\*\./.test(v));
-            return uniq.filter(v => {
-                if (wildcards.includes(v)) return true;
-                const m = v.match(/^([a-z]+:\/\/)([^*/][^/]*)$/);
-                if (!m) return true;
-                return !wildcards.some(w => {
-                    const wm = w.match(/^([a-z]+:\/\/)\*\.(.+)$/);
-                    return wm && wm[1] === m[1] && m[2].endsWith('.' + wm[2]);
-                });
-            });
-        };
-        const directives = Object.entries(cspObj).map(([key, values]) => [key, dedupe(values)]);
-        const toStr = (list) => list.map(([k, v]) => `${k} ${v.join(' ')}`).join('; ') + ';';
-        const LIMIT = 1900;
-
-        // 2) Nếu vẫn dài: tách thành nhiều header CSP (trình duyệt áp dụng giao của các policy).
-        //    connect-src (dài nhất) được tách riêng; policy chính dùng connect-src rộng để không chặn nhầm.
-        let cspLines;
-        const full = toStr(directives);
-        if (full.length <= LIMIT) {
-            cspLines = [`  Content-Security-Policy: ${full}`];
-        } else {
-            const connect = directives.find(([k]) => k === 'connect-src');
-            const rest = directives.filter(([k]) => k !== 'connect-src');
-            const main = toStr([...rest, ['connect-src', ['*', 'data:', 'blob:']]]);
-            cspLines = [`  Content-Security-Policy: ${main}`];
-            if (connect) cspLines.push(`  Content-Security-Policy: ${toStr([connect])}`);
-        }
-        cspLines.forEach(l => {
-            if (l.length > 2000) throw new Error('Dòng _headers vượt 2000 ký tự: ' + l.length);
-        });
-
+        let cspString = Object.entries(cspObj).map(([key, values]) => {
+            return `${key} ${values.join(' ')}`;
+        }).join('; ') + ';';
+        
         const noStore = 'no-store, no-cache, must-revalidate, max-age=0';
         const headersContent = [
             `/*`,
-            ...cspLines,
+            `  Content-Security-Policy: ${cspString}`,
             `  Referrer-Policy: strict-origin-when-cross-origin`,
             ``,
             `/index.html`,
@@ -188,6 +156,12 @@ try {
             `  Expires: 0`,
             ``
         ].join('\n');
+
+        // Cloudflare từ chối deploy nếu một dòng trong _headers dài quá 2000 ký tự.
+        const tooLong = headersContent.split('\n').findIndex(l => l.length > 2000);
+        if (tooLong !== -1) {
+            throw new Error(`public/_headers dòng ${tooLong + 1} dài ${headersContent.split('\n')[tooLong].length} ký tự (giới hạn 2000). Hãy rút gọn csp.json (bỏ domain không dùng / trùng lặp).`);
+        }
 
         fs.writeFileSync(path.join(__dirname, 'public', '_headers'), headersContent);
         console.log('Đã tạo public/_headers từ csp.json (kèm Cache-Control no-store cho mọi asset)');
@@ -223,8 +197,15 @@ try {
             execFileSync(tailwindExe, ['-i', inputCssPath, '-o', outputCssPath, '--minify'], { stdio: 'inherit' });
             console.log('Biên dịch Tailwind CSS thành công (qua tailwind.exe)!');
         } else {
-            execSync(`npx -y tailwindcss -i "${inputCssPath}" -o "${outputCssPath}" --minify`, { stdio: 'inherit' });
-            console.log('Biên dịch Tailwind CSS thành công (qua npx tailwindcss)!');
+            // Dự án dùng Tailwind v4 (src/input.css có @import "tailwindcss").
+            // CLI của v4 nằm trong gói @tailwindcss/cli (đã khai báo trong devDependencies).
+            // Không dùng `npx -y tailwindcss` vì gói `tailwindcss` v4 không còn kèm CLI -> lỗi "could not determine executable to run".
+            const localBin = path.join(__dirname, 'node_modules', '.bin', process.platform === 'win32' ? 'tailwindcss.cmd' : 'tailwindcss');
+            if (!fs.existsSync(localBin)) {
+                throw new Error('Chưa cài @tailwindcss/cli. Chạy: npm install');
+            }
+            execFileSync(localBin, ['-i', inputCssPath, '-o', outputCssPath, '--minify'], { stdio: 'inherit', shell: process.platform === 'win32' });
+            console.log('Biên dịch Tailwind CSS thành công (qua @tailwindcss/cli cục bộ)!');
         }
     } catch (twErr) {
         console.warn('Cảnh báo: Lỗi khi biên dịch Tailwind CSS:', twErr.message);

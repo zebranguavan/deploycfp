@@ -1,12 +1,19 @@
 {
   "scripts": {
-    "build": "node build-core.js && echo \"const FIREBASE_URL = '$FIREBASE_BUS_URL';\" > public/token.js"
+    "build": "node build-core.js && echo \"const FIREBASE_URL = '$FIREBASE_BUS_URL';\" > public/token.js",
+    "dev": "npx wrangler@4 pages dev public",
+    "deploy": "npx wrangler@4 pages deploy public"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
+    "aws4fetch": "^1.0.20",
     "iconv-lite": "^0.7.3",
     "jsdom": "^29.1.1",
     "marked": "^15.0.0",
     "resend": "^4.0.0"
-  },"name": "deploycfp"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
 }
